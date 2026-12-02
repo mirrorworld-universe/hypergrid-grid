@@ -38,6 +38,8 @@ pub(crate) struct RecoveryPlan {
     #[serde(deserialize_with = "from_string")]
     vote_withdrawer: Pubkey,
     #[serde(deserialize_with = "from_string")]
+    new_vote_withdrawer: Pubkey,
+    #[serde(deserialize_with = "from_string")]
     stake_account: Pubkey,
     #[serde(deserialize_with = "from_string")]
     new_staker: Pubkey,
@@ -146,6 +148,7 @@ impl RecoveryPlan {
             .any(|(i, key)| *key == Pubkey::default() || addresses[..i].contains(key))
             || [
                 self.vote_withdrawer,
+                self.new_vote_withdrawer,
                 self.new_staker,
                 self.new_stake_withdrawer,
             ]
@@ -156,6 +159,9 @@ impl RecoveryPlan {
                 "account addresses and hot identities must be distinct from recovery authorities"
                     .into(),
             );
+        }
+        if self.new_vote_withdrawer == self.vote_withdrawer {
+            return Err("new vote withdrawer must replace the compromised withdrawer".into());
         }
         Ok(())
     }
@@ -182,6 +188,7 @@ impl RecoveryPlan {
             return Err("source vote account identity or authorities do not match the plan".into());
         }
         state.node_pubkey = self.new_identity;
+        state.authorized_withdrawer = self.new_vote_withdrawer;
         // Clear all pending authorizations, not just the current compromised voter.
         state.authorized_voters = VoteState::new(
             &VoteInit {
@@ -290,6 +297,7 @@ mod tests {
             new_identity: Pubkey::new_unique(),
             vote_account: Pubkey::new_unique(),
             vote_withdrawer: Pubkey::new_unique(),
+            new_vote_withdrawer: Pubkey::new_unique(),
             stake_account: Pubkey::new_unique(),
             new_staker: Pubkey::new_unique(),
             new_stake_withdrawer: Pubkey::new_unique(),
@@ -375,7 +383,8 @@ mod tests {
         assert_eq!(after.votes, before.votes);
         assert_eq!(after.epoch_credits, before.epoch_credits);
         assert_eq!(after.root_slot, before.root_slot);
-        assert_eq!(after.authorized_withdrawer, plan.vote_withdrawer);
+        assert_eq!(after.authorized_withdrawer, plan.new_vote_withdrawer);
+        assert_ne!(after.authorized_withdrawer, plan.vote_withdrawer);
         assert_eq!(after.get_authorized_voter(2), Some(plan.new_identity));
         let stake = bank.get_account(&plan.stake_account).unwrap();
         let StakeStateV2::Stake(meta, stake, _) = stake_state::from(&stake).unwrap() else {
