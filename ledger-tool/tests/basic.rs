@@ -29,6 +29,31 @@ fn bad_arguments() {
         .success());
 }
 
+#[test]
+fn validator_recovery_rejects_other_snapshot_edits() {
+    let ledger = get_tmp_ledger_path_auto_delete!();
+    let output = get_tmp_ledger_path_auto_delete!();
+    for conflict in [
+        ["--hard-fork", "1"].as_slice(),
+        ["--enable-capitalization-change"].as_slice(),
+    ] {
+        let mut args = vec![
+            "-l",
+            ledger.path().to_str().unwrap(),
+            "create-snapshot",
+            "0",
+            output.path().to_str().unwrap(),
+            "--validator-recovery-rehearsal",
+            "unused-plan.json",
+        ];
+        args.extend_from_slice(conflict);
+        let result = run_ledger_tool(&args);
+        assert!(!result.status.success());
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(stderr.contains("cannot be used with"), "{stderr}");
+    }
+}
+
 fn nominal_test_helper(ledger_path: &str) {
     let output = run_ledger_tool(&["-l", ledger_path, "verify"]);
     assert!(output.status.success());

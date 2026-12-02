@@ -111,6 +111,7 @@ mod ledger_path;
 mod ledger_utils;
 mod output;
 mod program;
+mod validator_recovery;
 
 fn render_dot(dot: String, output_file: &str, output_format: &str) -> io::Result<()> {
     let mut child = Command::new("dot")
@@ -1292,6 +1293,34 @@ fn main() {
                         ),
                 )
                 .arg(
+                    Arg::with_name("validator_recovery_rehearsal")
+                        .long("validator-recovery-rehearsal")
+                        .takes_value(true)
+                        .value_name("PLAN_JSON")
+                        .requires("output_directory")
+                        .conflicts_with_all(&[
+                            "warp_slot",
+                            "hard_forks",
+                            "faucet_pubkey",
+                            "bootstrap_validator",
+                            "rent_burn_percentage",
+                            "hashes_per_tick",
+                            "accounts_to_remove",
+                            "feature_gates_to_deactivate",
+                            "vote_accounts_to_destake",
+                            "remove_stake_accounts",
+                            "enable_capitalization_change",
+                            "geyser_plugin_config",
+                            "accounts_db_skip_initial_hash_calculation",
+                            "account_paths",
+                            "accounts_index_path",
+                            "accounts_hash_cache_path",
+                            "incremental",
+                            "minimized",
+                        ])
+                        .help("Rehearse sole-validator key recovery on a ledger copy"),
+                )
+                .arg(
                     Arg::with_name("warp_slot")
                         .required(false)
                         .long("warp-slot")
@@ -1957,6 +1986,19 @@ fn main() {
                                 (_, _, _) => ledger_path.clone(),
                             }
                         });
+                    let recovery_plan = arg_matches
+                        .value_of_os("validator_recovery_rehearsal")
+                        .map(|path| {
+                            validator_recovery::RecoveryPlan::load(
+                                Path::new(path),
+                                &ledger_path,
+                                &output_directory,
+                            )
+                            .unwrap_or_else(|err| {
+                                eprintln!("Invalid validator recovery plan: {err}");
+                                exit(1);
+                            })
+                        });
                     let mut warp_slot = value_t!(arg_matches, "warp_slot", Slot).ok();
                     let remove_stake_accounts = arg_matches.is_present("remove_stake_accounts");
 
@@ -2028,7 +2070,30 @@ fn main() {
                         get_access_type(&process_options),
                     ));
 
-                    let snapshot_slot = if Some("ROOT") == arg_matches.value_of("snapshot_slot") {
+                    let snapshot_slot = if let Some(plan) = &recovery_plan {
+                        if value_t!(arg_matches, "snapshot_slot", Slot).ok() != Some(plan.source_slot)
+                        {
+                            eprintln!(
+                                "Error: specify the exact numeric source slot from the recovery plan"
+                            );
+                            exit(1);
+                        }
+                        match blockstore.highest_slot() {
+                            Ok(Some(highest)) if highest == plan.source_slot => (),
+                            Ok(highest) => {
+                                eprintln!(
+                                    "Error: recovery requires a ledger copy ending at slot {}, got {highest:?}",
+                                    plan.source_slot,
+                                );
+                                exit(1);
+                            }
+                            Err(err) => {
+                                eprintln!("Error: cannot determine the last slot of the ledger copy: {err}");
+                                exit(1);
+                            }
+                        }
+                        plan.source_slot
+                    } else if Some("ROOT") == arg_matches.value_of("snapshot_slot") {
                         blockstore
                             .rooted_slot_iterator(0)
                             .expect("Failed to get rooted slot iterator")
@@ -2339,6 +2404,15 @@ fn main() {
 
                     if child_bank_required {
                         bank.fill_bank_with_ticks_for_tests();
+                    }
+
+                    if let Some(plan) = &recovery_plan {
+                        bank = Arc::new(
+                            plan.apply(bank, genesis_config.hash()).unwrap_or_else(|err| {
+                                eprintln!("Validator recovery rehearsal failed: {err}");
+                                exit(1);
+                            }),
+                        );
                     }
 
                     let pre_capitalization = bank.capitalization();

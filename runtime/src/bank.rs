@@ -221,6 +221,8 @@ mod fee_distribution;
 mod metrics;
 pub(crate) mod partitioned_epoch_rewards;
 mod recent_blockhashes_account;
+#[cfg(feature = "dev-context-only-utils")]
+mod recovery;
 mod serde_snapshot;
 mod sysvar_cache;
 pub(crate) mod tests;
